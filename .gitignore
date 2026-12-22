@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+packetry-hid-bridge
+packetry-bridge/

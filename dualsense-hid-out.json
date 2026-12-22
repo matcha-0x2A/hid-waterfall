@@ -1,0 +1,11 @@
+{
+  "reports": [
+    {
+      "endpoint": 3,
+      "direction": "out",
+      "title": "DualSense OUT (EP3, 63 octets)",
+      "min_length": 63,
+      "max_length": 63
+    }
+  ]
+}

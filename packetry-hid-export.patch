@@ -1,0 +1,141 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index f08dc44..7252e33 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -43,7 +43,7 @@ futures-lite = "2.0.1"
+ futures-channel = "0.3.21"
+ futures-util = "0.3.21"
+ serde = { version = "1.0.196", features = ["derive"] }
+-serde_json = { version = "1.0.113", optional = true }
++serde_json = "1.0.113"
+ itertools = "0.12.1"
+ arc-swap = "1.6.0"
+ lrumap = "0.1.0"
+@@ -118,7 +118,7 @@ step-decoder = []
+ # May be used concurrently with step-decoder, in order to produce test
+ # cases that depend on when the UI was updated in the decoding process.
+ #
+-record-ui-test = ["serde_json"]
++record-ui-test = []
+ 
+ # debug-region-map:
+ #
+diff --git a/src/decoder.rs b/src/decoder.rs
+index 091da0c..434843f 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -2,11 +2,13 @@
+ //!
+ //! Processes incoming packets and populates a capture database.
+ 
++use std::io::Write;
+ use std::sync::atomic::Ordering::Release;
+ use std::sync::Arc;
+ 
+ use anyhow::{Context, Error, bail};
+ use merge::Merge;
++use serde::Deserialize;
+ 
+ use crate::capture::prelude::*;
+ use crate::event::{EventType, LineState};
+@@ -505,8 +507,68 @@ enum EventState {
+     ValidHostChirp,
+ }
+ 
++/// A Packetry-to-JSON bridge profile, selected with PACKETRY_HID_CONFIG.
++#[derive(Deserialize)]
++struct HidJsonConfig {
++    reports: Vec<HidJsonReport>,
++}
++
++#[derive(Deserialize)]
++struct HidJsonReport {
++    endpoint: u8,
++    direction: String,
++    min_length: usize,
++    max_length: usize,
++}
++
++impl HidJsonConfig {
++    fn dualsense_default() -> HidJsonConfig {
++        HidJsonConfig {
++            reports: vec![
++                HidJsonReport { endpoint: 4, direction: "in".into(), min_length: 64, max_length: 64 },
++                HidJsonReport { endpoint: 3, direction: "out".into(), min_length: 1, max_length: 64 },
++            ],
++        }
++    }
++
++    fn matches(&self, address: EndpointAddr, length: usize) -> bool {
++        let direction = if matches!(address.direction(), Direction::In) { "in" } else { "out" };
++        self.reports.iter().any(|report|
++            report.endpoint == address.number().0
++                && report.direction == direction
++                && (report.min_length..=report.max_length).contains(&length))
++    }
++}
++
++fn load_hid_json_config() -> Option<HidJsonConfig> {
++    if let Some(path) = std::env::var_os("PACKETRY_HID_CONFIG") {
++        let text = match std::fs::read_to_string(&path) {
++            Ok(text) => text,
++            Err(error) => {
++                eprintln!("Cannot read PACKETRY_HID_CONFIG {path:?}: {error}");
++                return None;
++            }
++        };
++        match serde_json::from_str(&text) {
++            Ok(config) => Some(config),
++            Err(error) => {
++                eprintln!("Invalid PACKETRY_HID_CONFIG {path:?}: {error}");
++                None
++            }
++        }
++    } else if std::env::var_os("PACKETRY_HID_JSON").is_some() {
++        // Compatibility with the original experimental bridge.
++        Some(HidJsonConfig::dualsense_default())
++    } else {
++        None
++    }
++}
++
+ pub struct Decoder {
+     pub capture: CaptureWriter,
++    /// Experimental JSON Lines export for an external HID visualizer.
++    /// Enabled with PACKETRY_HID_CONFIG or PACKETRY_HID_JSON=1.
++    hid_json: Option<HidJsonConfig>,
+     device_index: VecMap<DeviceAddr, DeviceId>,
+     endpoint_data: VecMap<EndpointId, EndpointData>,
+     last_endpoint_state: Vec<u8>,
+@@ -522,6 +584,7 @@ impl Decoder {
+         // Create the decoder.
+         let mut decoder = Decoder {
+             capture,
++            hid_json: load_hid_json_config(),
+             device_index: VecMap::new(),
+             endpoint_data: VecMap::new(),
+             last_endpoint_state: Vec::new(),
+@@ -838,6 +901,23 @@ impl Decoder {
+         if let Some(mut state) = self.transaction_state.take()
+             && state.endpoint_id.is_some()
+         {
++            // Export only reports selected by the optional bridge profile.
++            // Packetry still performs its complete capture and normal UI decoding.
++            if self.hid_json.is_some() && success && complete {
++                let endpoint_id = state.endpoint_id()?;
++                let address = self.endpoint_data[endpoint_id].address;
++                if let (Some(config), Some(payload)) = (&self.hid_json, state.payload.as_ref())
++                    && config.matches(address, payload.len())
++                {
++                    let direction = if matches!(address.direction(), Direction::In) { "in" } else { "out" };
++                    print!("{{\"type\":\"hid_report\",\"endpoint\":{},\"direction\":\"{direction}\",\"data\":\"", address.number().0);
++                    for byte in payload { print!("{byte:02x}"); }
++                    println!("\"}}");
++                    // stdout is a pipe to the waterfall: OUT reports are
++                    // sparse, so line buffering cannot be assumed.
++                    let _ = std::io::stdout().flush();
++                }
++            }
+             self.group_update(&mut state, success, complete)?;
+         }
+         Ok(())

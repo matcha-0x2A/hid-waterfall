@@ -1,0 +1,18 @@
+{
+  "reports": [
+    {
+      "endpoint": 4,
+      "direction": "in",
+      "title": "DualSense IN (EP4, 64 octets)",
+      "min_length": 64,
+      "max_length": 64
+    },
+    {
+      "endpoint": 3,
+      "direction": "out",
+      "title": "DualSense OUT (EP3, 63 octets)",
+      "min_length": 63,
+      "max_length": 63
+    }
+  ]
+}
